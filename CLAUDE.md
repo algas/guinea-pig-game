@@ -40,7 +40,7 @@ docs/                      経緯と参照写真
 
 ## ダウンロードサイズ
 
-- 初回の読み込みは約 2.8MB（gzip で約 0.9MB）。内訳は JS 約 1.3MB ＋ 遅延読み込みの小さな JS、モデル約 1MB
+- 初回の読み込みは約 2.8MB（gzip で約 0.9MB）。内訳は JS 約 1.3MB ＋ 遅延読み込みの小さな JS、モデル約 1.1MB
 - Babylon は `@babylonjs/core` などの ES モジュール版を**ファイル単位で import** している（`main.js` 冒頭）。新しいクラスを使うときは、そのファイルを import して `BABYLON` オブジェクトに足す。パッケージの入口（`@babylonjs/core` や `@babylonjs/loaders/glTF/2.0`）から読むと、使わない機能まで入って数 MB 増える
 - `scene.createPickingRay` は `@babylonjs/core/Culling/ray`、影は `shadowGeneratorSceneComponent` の副作用 import が必要。足りないと実行時エラーになるので `npm run check` で確かめる
 - glTF の拡張機能（Draco など）は読み込んでいない。モデルで拡張を使うならローダーの import も見直す
@@ -52,12 +52,14 @@ docs/                      経緯と参照写真
 
 ## 3Dモデル（public/models/guinea_pig.glb）
 
-- メッシュは 3 つ：`fur_body`（胴〜頭〜口元の一体メッシュ、毛を生やす）、`skin_parts`（耳・鼻・足）、`eyes`
+- メッシュは 3 つ：`fur_body`（胴〜頭〜口元の一体メッシュ、毛を生やす）、`skin_parts`（耳・鼻・足と爪）、`eyes`
 - 模様は**頂点カラー COLOR_0（リニア値）**。StandardMaterial に渡すため `main.js` で読み込み後にガンマ補正している。テクスチャは使っていない
 - 容量を減らすため、属性は整数に詰めている（色・ウェイトは 16bit 正規化、ジョイントは 8bit、インデックスは 16bit）。色は RGBA（A=1）なので、`main.js` で `hasVertexAlpha = false` にしている（しないと半透明扱いになり、足が透けて影も消える）
-- 約 3.5 万三角形。glTF 公式バリデーターでエラー・警告 0 を維持すること（`npm run check:glb`）
+- 約 4 万三角形。glTF 公式バリデーターでエラー・警告 0 を維持すること（`npm run check:glb`）
 - `generate_model.py` は乱数シード固定なので、同じコード・同じライブラリなら**バイト単位で同じ GLB** が出る（numpy などのバージョンが違うと浮動小数の末尾が少し変わる）。形や模様を変えたら `npm run model` で GLB と landmarks.json を一緒に更新する
-- 形状は `body_sdf()` の楕円体の組み合わせ（smooth-min で融合）。模様は `coat()`、耳は `petal_ear()`
+- 形状は `body_sdf()` の楕円体の組み合わせ（smooth-min で融合）。模様は `coat()`、耳は `petal_ear()`、足は `paw_mesh()`
+- 足は 1 本ずつ小さな SDF（`paw_sdf()`：手のひら/足裏の楕円体＋指の先細りカプセル）をマーチングキューブにしたもの。前足は指 4 本、後ろ足はかかとまで接地する細長い足裏に指 3 本、それぞれ爪付き。形は `PAW` の数値、位置は `FRONT_LEG` / `BACK_LEG`
+- 前脚は `body_sdf()` に短い脚として足してあり、手首まで毛が生える。足の甲〜手首の頂点カラーはその場所の毛色に寄せ、ピンクは指先と足裏だけ
 
 ### ボーン（11 本）
 
@@ -69,7 +71,7 @@ root ─ hips ─┬ leg_back.L / leg_back.R
                               └ ear.R
 ```
 - `root` を動かすと全体が移動・回転する（歩行の移動は root の位置と向き）
-- 胴体のウェイトは hips → chest → head → nose へ z 方向になめらかに移る。足の付け根まわりは足ボーンにも少し乗る
+- 胴体のウェイトは hips → chest → head → nose へ z 方向になめらかに移る。前脚の部分はほぼ前足ボーンに乗り、後ろ足の付け根まわりは後ろ足ボーンにも少し乗る
 - 耳・鼻・足・目は対応するボーンに 100% 固定
 
 ## 毛並み（シェルファー）

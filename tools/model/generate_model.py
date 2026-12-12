@@ -26,6 +26,9 @@ def smin(a, b, k):
 def smax(a, b, k):
     return -smin(-a, -b, k)
 
+FRONT_LEG = (0.024, 0.074)      # 前足の位置 (x, z)
+BACK_LEG = (0.047, -0.050)      # 後ろ足の位置 (x, z)
+
 def body_sdf(p):
     d = sd_ellipsoid(p, (0, 0.068, -0.012), (0.079, 0.068, 0.090))          # 胴
     d = smin(d, sd_ellipsoid(p, (0, 0.071, -0.058), (0.082, 0.070, 0.064)), 0.03)  # 大きなお尻
@@ -34,6 +37,8 @@ def body_sdf(p):
     for s in (1, -1):                                                           # ふっくらした頬
         d = smin(d, sd_ellipsoid(p, (s * 0.027, 0.060, 0.103), (0.030, 0.029, 0.034)), 0.02)
     d = smin(d, sd_ellipsoid(p, (0, 0.064, 0.124), (0.026, 0.027, 0.028)), 0.015)  # 口元
+    for s in (1, -1):                                                           # 前脚（白い毛の短い脚。手首まで）
+        d = smin(d, sd_ellipsoid(p, (s * FRONT_LEG[0], 0.026, FRONT_LEG[1] - 0.001), (0.0094, 0.0205, 0.0098)), 0.010)
     d = smax(d, 0.005 - p[..., 1], 0.012)                                         # お腹は床に平たく
     return d
 
@@ -108,12 +113,104 @@ for s in (1, -1):
 nose_hit = surface_hit((0, 0.074, 0.25), (0, 0, -1))
 nose = ellipsoid_mesh((0.0062, 0.0042, 0.0026), nose_hit + np.array([0, 0.001, -0.0012]), sub=3)
 ears = [petal_ear(1), petal_ear(-1)]
-feet = {
-    "foot_FL": ellipsoid_mesh((0.0075, 0.0048, 0.010), (0.022, 0.0058, 0.078)),
-    "foot_FR": ellipsoid_mesh((0.0075, 0.0048, 0.010), (-0.022, 0.0058, 0.078)),
-    "foot_BL": ellipsoid_mesh((0.0090, 0.0048, 0.017), (0.045, 0.0060, -0.052), rot([0, 1, 0], 10)),
-    "foot_BR": ellipsoid_mesh((0.0090, 0.0048, 0.017), (-0.045, 0.0060, -0.052), rot([0, 1, 0], -10)),
+
+def sd_round_cone(p, a, b, r1, r2):
+    """a（半径 r1）から b（半径 r2）へ細くなるカプセル（指に使う）"""
+    a = np.asarray(a, float); b = np.asarray(b, float)
+    ba = b - a; l2 = ba @ ba; rr = r1 - r2; a2 = l2 - rr * rr; il2 = 1.0 / l2
+    pa = p - a; y = pa @ ba; z = y - l2
+    x2 = np.sum((pa * l2 - y[..., None] * ba) ** 2, -1)
+    y2 = y * y * l2; z2 = z * z * l2; k = np.sign(rr) * rr * rr * x2
+    d_mid = (np.sqrt(np.maximum(x2 * a2 * il2, 0)) + y * rr) * il2 - r1
+    return np.where(np.sign(z) * a2 * z2 > k, np.sqrt(x2 + z2) * il2 - r2,
+                    np.where(np.sign(y) * a2 * y2 < k, np.sqrt(x2 + y2) * il2 - r1, d_mid))
+
+# 足のつくり（足のローカル座標：原点は足の中心の床、つま先が +Z）
+#  前足：丸い手のひら＋指 4 本。後ろ足：かかとまで接地する細長い足裏（蹠行）＋指 3 本
+PAW = {
+    "front": dict(pads=[((0, 0.0042, -0.0012), (0.0058, 0.0042, 0.0060)),       # 手のひら
+                        ((0, 0.0100, -0.0028), (0.0044, 0.0070, 0.0046))],      # 手首（毛の中へ）
+                  toes=[(-38, 0.0046), (-13, 0.0058), (13, 0.0058), (38, 0.0046)],
+                  toe_base=(0, 0.0030, 0.0008), toe_r=(0.0017, 0.0012), lo=(-0.012, 0, -0.012), hi=(0.012, 0.022, 0.014)),
+    "back": dict(pads=[((0, 0.0042, -0.0020), (0.0062, 0.0042, 0.0130)),        # 足裏
+                       ((0, 0.0058, -0.0118), (0.0055, 0.0058, 0.0060)),        # かかと
+                       ((0, 0.0130, -0.0100), (0.0057, 0.0100, 0.0068))],       # 足首（毛の中へ）
+                 toes=[(-20, 0.0068), (0, 0.0080), (20, 0.0066)],
+                 toe_base=(0, 0.0032, 0.0083), toe_r=(0.0020, 0.0014), lo=(-0.013, 0, -0.022), hi=(0.013, 0.026, 0.024)),
 }
+FLAT = np.array([1.0, 1.3, 1.0])     # 指は少し平たく
+
+def toe_segments(spec):
+    out = []
+    b0 = np.array(spec["toe_base"])
+    for ang, L in spec["toes"]:
+        dvec = np.array([np.sin(np.radians(ang)), 0, np.cos(np.radians(ang))])
+        a = b0 + dvec * 0.0030
+        tip = a + dvec * L; tip[1] = 0.0016
+        out.append((a, tip, dvec))
+    return out
+
+def paw_sdf(p, spec):
+    d = None
+    for c, r in spec["pads"]:
+        e = sd_ellipsoid(p, c, r)
+        d = e if d is None else smin(d, e, 0.004)
+    r1, r2 = spec["toe_r"]
+    for a, tip, _ in toe_segments(spec):
+        d = smin(d, sd_round_cone(p * FLAT, a * FLAT, tip * FLAT, r1, r2), 0.0011)
+    return smax(d, 0.0004 - p[..., 1], 0.0015)   # 足裏は床に平たく
+
+def claw_mesh(L):
+    """長さ L の爪（ローカルで +Z 向き、付け根が原点付近）"""
+    m = trimesh.creation.icosphere(subdivisions=2, radius=1.0)
+    v = m.vertices * np.array([0.00078, 0.00062, L * 0.5])
+    t = np.clip(v[:, 2] / (L * 0.5), -1, 1)              # -1:付け根 .. 1:先
+    v[:, :2] *= (1 - 0.75 * np.clip(t, 0, 1))[:, None]   # 先細り
+    v[:, 2] += L * 0.5
+    v[:, 1] -= 0.0006 * ((t + 1) / 2) ** 2               # 先が下へ曲がる
+    m.vertices = v
+    return m
+
+def paw_mesh(kind, side, at, yaw):
+    spec = PAW[kind]; st = 0.0004
+    lo_, hi_ = np.array(spec["lo"]), np.array(spec["hi"])
+    ax = [np.arange(lo_[i], hi_[i] + st, st) for i in range(3)]
+    Gp = np.stack(np.meshgrid(*ax, indexing="ij"), -1)
+    v, f, _, _ = marching_cubes(paw_sdf(Gp, spec), 0.0, spacing=(st, st, st))
+    m = trimesh.Trimesh(v + lo_, f[:, ::-1], process=True)
+    trimesh.smoothing.filter_taubin(m, lamb=0.5, nu=-0.53, iterations=6)
+    m = m.simplify_quadric_decimation(face_count=1100 if kind == "front" else 1400)
+    if m.volume < 0: m.invert()
+    q = m.vertices
+    e = 1e-5
+    nrm = np.stack([paw_sdf(q + np.eye(3)[i] * e, spec) - paw_sdf(q - np.eye(3)[i] * e, spec) for i in range(3)], -1)
+    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+    # 色：肉球側（下）と指先はやや濃いピンク、上は明るい
+    y = q[:, 1]
+    tipz = max(t[1][2] for t in toe_segments(spec))
+    col = SKIN + (PAD - SKIN) * (1 - smooth01(y, 0.0006, 0.0026))[:, None] * 0.75
+    col = col + (SKIN_LIGHT - col) * smooth01(y, 0.006, 0.014)[:, None]
+    col = col + (PAD - col) * 0.35 * smooth01(q[:, 2], tipz - 0.004, tipz)[:, None]
+    R = rot([0, 1, 0], side * yaw)
+    m.vertices = q @ R.T + np.array([side * at[0], 0, at[1]])
+    # 足の甲〜手首は短い毛に覆われているので、その場所の毛色に寄せる（ピンクは指先と足裏だけ）
+    toe0 = spec["toe_base"][2]
+    if kind == "front":
+        furry = smooth01(y, 0.0035, 0.0080) * (1 - smooth01(q[:, 2], toe0 - 0.0005, toe0 + 0.0030))
+    else:
+        furry = smooth01(y, 0.0070, 0.0130)
+    col = col + (coat(m.vertices) * 0.92 - col) * (0.9 * furry)[:, None]
+    parts = [(m, nrm @ R.T, col)]
+    # 爪：指先から伸びる、先細りで下向きに曲がった小さな角
+    for _, tip, dvec in toe_segments(spec):
+        cm = claw_mesh(0.0021 if kind == "back" else 0.0017)
+        side_v = np.cross([0, 1, 0], dvec)
+        basis = np.column_stack([side_v, [0, 1, 0], dvec])
+        cm.vertices = cm.vertices @ (rot(side_v, 12) @ basis).T + tip + dvec * 0.0006 + np.array([0, 0.0001, 0])
+        cm.vertices = cm.vertices @ R.T + np.array([side * at[0], 0, at[1]])
+        cm.fix_normals()
+        parts.append((cm, cm.vertex_normals.copy(), CLAW))
+    return parts
 
 # ------------------------------------------------------------ 毛色（写真の三毛）
 def srgb2lin(c):
@@ -154,8 +251,16 @@ def coat(p):
     paint(cap, BLACK)
     return col
 
-SKIN = srgb2lin([214, 150, 138]); EAR = srgb2lin([224, 170, 152]); NOSE = srgb2lin([168, 112, 112])
+SKIN = srgb2lin([214, 150, 138]); SKIN_LIGHT = srgb2lin([226, 176, 164]); PAD = srgb2lin([178, 112, 106])
+CLAW = srgb2lin([168, 150, 134]); EAR = srgb2lin([224, 170, 152]); NOSE = srgb2lin([168, 112, 112])
 EYE = np.array([0.004, 0.003, 0.003])
+
+feet = {   # 各足のパーツ [(メッシュ, 法線, 色), ...]
+    "leg_front.L": paw_mesh("front", 1, FRONT_LEG, 8),
+    "leg_front.R": paw_mesh("front", -1, FRONT_LEG, 8),
+    "leg_back.L": paw_mesh("back", 1, BACK_LEG, 10),
+    "leg_back.R": paw_mesh("back", -1, BACK_LEG, 10),
+}
 
 # ------------------------------------------------------------ ボーンとウェイト
 nose_c = nose[0].vertices.mean(0)
@@ -167,15 +272,14 @@ JOINTS = [
     ("nose", 3, (0, 0.066, 0.116)),
     ("ear.L", 3, tuple(ears[0][0].vertices.mean(0) * [1, 0, 1] + [0, ears[0][0].vertices[:, 1].min() + 0.004, 0])),
     ("ear.R", 3, tuple(ears[1][0].vertices.mean(0) * [1, 0, 1] + [0, ears[1][0].vertices[:, 1].min() + 0.004, 0])),
-    ("leg_front.L", 2, (0.025, 0.020, 0.076)),
-    ("leg_front.R", 2, (-0.025, 0.020, 0.076)),
-    ("leg_back.L", 1, (0.048, 0.020, -0.046)),
-    ("leg_back.R", 1, (-0.048, 0.020, -0.046)),
+    ("leg_front.L", 2, (FRONT_LEG[0], 0.022, FRONT_LEG[1])),
+    ("leg_front.R", 2, (-FRONT_LEG[0], 0.022, FRONT_LEG[1])),
+    ("leg_back.L", 1, (BACK_LEG[0], 0.018, BACK_LEG[1] - 0.008)),
+    ("leg_back.R", 1, (-BACK_LEG[0], 0.018, BACK_LEG[1] - 0.008)),
 ]
 JI = {n: i for i, (n, _, _) in enumerate(JOINTS)}
 JPOS = np.array([p for _, _, p in JOINTS], float)
 LEGS = ["leg_front.L", "leg_front.R", "leg_back.L", "leg_back.R"]
-FOOT_C = np.array([feet[k][0].vertices.mean(0) for k in ("foot_FL", "foot_FR", "foot_BL", "foot_BR")])
 
 def pack(wdict, n):
     J = np.zeros((n, 4), np.uint16); W = np.zeros((n, 4), np.float32)
@@ -195,9 +299,16 @@ def body_weights(p):
     wn = smooth01(z, 0.105, 0.130) * smooth01(y, 0.040, 0.050)
     t = smooth01(z, -0.070, 0.030)
     d = {"hips": (1 - t) * (1 - wh), "chest": t * (1 - wh), "head": wh * (1 - wn), "nose": wh * wn}
-    dist = np.linalg.norm(p[:, None] - FOOT_C[None], axis=-1)
-    for i, leg in enumerate(LEGS):
-        d[leg] = 0.7 * np.exp(-(dist[:, i] / 0.02) ** 2) * (y < 0.035)
+    legs = {}
+    for leg, s in (("leg_front.L", 1), ("leg_front.R", -1)):   # 前脚は脚ボーンにしっかり乗せる
+        dxz = np.hypot(p[:, 0] - s * FRONT_LEG[0], p[:, 2] - FRONT_LEG[1])
+        legs[leg] = np.exp(-(dxz / 0.013) ** 2) * (1 - smooth01(y, 0.016, 0.042))
+    for leg, s in (("leg_back.L", 1), ("leg_back.R", -1)):     # 後ろ足の付け根まわりは少しだけ
+        dist = np.linalg.norm(p - np.array([s * BACK_LEG[0], 0.006, BACK_LEG[1]]), axis=1)
+        legs[leg] = 0.6 * np.exp(-(dist / 0.02) ** 2) * (1 - smooth01(y, 0.022, 0.036))
+    L = np.clip(sum(legs.values()), 0, 0.98)
+    d = {k: v * (1 - L) for k, v in d.items()}
+    d.update(legs)
     return d
 
 def fixed(n, name):
@@ -221,8 +332,9 @@ skin_parts = []
 for (m, nn), jn in zip(ears, ("ear.L", "ear.R")):
     skin_parts.append((m, nn, EAR, fixed(len(m.vertices), jn)))
 skin_parts.append((nose[0], nose[1], NOSE, fixed(len(nose[0].vertices), "nose")))
-for k, jn in zip(("foot_FL", "foot_FR", "foot_BL", "foot_BR"), LEGS):
-    m, nn = feet[k]; skin_parts.append((m, nn, SKIN, fixed(len(m.vertices), jn)))
+for jn in LEGS:
+    for m, nn, col in feet[jn]:
+        skin_parts.append((m, nn, col, fixed(len(m.vertices), jn)))
 skin_prim = prim(skin_parts)
 eye_prim = prim([(m, nn, EYE, fixed(len(m.vertices), "head")) for m, nn in eyes])
 
