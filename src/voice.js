@@ -110,13 +110,32 @@ const GPVoice = (() => {
       panNode = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain();
       comp.connect(distGain).connect(master).connect(panNode).connect(ctx.destination);
       master._in = comp;
+      // 別のタブやアプリから戻ったときに止まっていたら再開する（一度操作があれば操作なしで再開できる）
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && ctx.state !== "running") ctx.resume().catch(() => {});
+      });
     }
-    if (ctx.state === "suspended") ctx.resume();
+    if (ctx.state !== "running") {
+      ctx.resume().catch(() => {});
+      // 操作の中で無音を 1 サンプル鳴らす。モバイルのブラウザには、これで出力が始まるものがある
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+      src.connect(ctx.destination); src.start();
+    }
     return ctx;
   }
   function play(kind) {
     const ev = pattern(kind);
-    if (ctx && ctx.state === "running" && !muted) schedule(ctx, master._in, ctx.currentTime + 0.02, ev);
+    if (!ctx || muted) return ev;
+    if (ctx.state === "running") {
+      schedule(ctx, master._in, ctx.currentTime + 0.02, ev);
+    } else {
+      // resume() は非同期。直後の 1 回目を捨てないよう、再開を待ってから鳴らす（遅すぎたら鳴らさない。動きとずれるため）
+      const t0 = performance.now();
+      ctx.resume().then(() => {
+        if (!muted && performance.now() - t0 < 400) schedule(ctx, master._in, ctx.currentTime + 0.02, ev);
+      }).catch(() => {});
+    }
     return ev;
   }
   // 位置（-1..1 の左右、カメラからの距離）を反映
@@ -135,7 +154,9 @@ const GPVoice = (() => {
     schedule(oc, oc.destination, 0.02, ev);
     return { buffer: await oc.startRendering(), events: ev };
   }
-  return { unlock, play, setSpatial, setMuted, setVolume, render, get muted() { return muted; } };
+  return { unlock, play, setSpatial, setMuted, setVolume, render,
+    get muted() { return muted; },
+    get state() { return ctx ? ctx.state : "none"; } };   // "none" | "suspended" | "running" など（不具合調査用）
 })();
 
 export { GPVoice };

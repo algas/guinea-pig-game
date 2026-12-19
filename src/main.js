@@ -383,7 +383,7 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
   window.guineaPig = {
     setState,
     say,                                   // "wheek" | "purr" | "chut"
-    sound: GPVoice,                        // setMuted(bool), setVolume(0..1), unlock()
+    sound: GPVoice,                        // setMuted(bool), setVolume(0..1), unlock(), state
     get state() { return g.state; },
     get time() { return g.t; },          // アニメーション上の経過秒（フレームレートに依らない検証用）
     get calling() { return g.calls.map((e) => e.k)[0] || null; },  // 鳴いている最中の種類
@@ -412,10 +412,15 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
   bind("btn-bones", showBones);
   bind("btn-sound", (on) => { GPVoice.unlock(); GPVoice.setMuted(!on); });
   document.getElementById("btn-wheek").addEventListener("click", () => { GPVoice.unlock(); say("wheek"); });
-  // ブラウザの自動再生制限のため、最初の操作で音を有効にする
-  const firstGesture = () => GPVoice.unlock();
-  window.addEventListener("pointerdown", firstGesture, { once: true });
-  window.addEventListener("keydown", firstGesture, { once: true });
+  // ブラウザの自動再生制限のため、操作で音を有効にする。
+  // タッチの pointerdown は「ユーザー操作」に数えられない（Android の Chrome など）ので使わない。
+  // 本当に鳴らせる状態になるまで、操作のたびに試す（Babylon に止められないよう capture で受ける）
+  const gestureEvents = ["pointerup", "touchend", "click", "keydown"];
+  const tryUnlock = () => {
+    const c = GPVoice.unlock();
+    if (!c || c.state === "running") gestureEvents.forEach((e) => window.removeEventListener(e, tryUnlock, true));
+  };
+  gestureEvents.forEach((e) => window.addEventListener(e, tryUnlock, true));
   // タップでなでる（ボーンで動いた位置に合わせて、体の中心と視線の距離で判定）
   scene.onPointerObservable.add((pi) => {
     const PT = BABYLON.PointerEventTypes;

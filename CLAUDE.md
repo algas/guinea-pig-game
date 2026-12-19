@@ -98,7 +98,10 @@ root ─ hips ─┬ leg_back.L / leg_back.R
 
 - 3 種類を合成：`wheek`（ウィーク。高く上がる声を 2〜5 回）、`purr`（グルグル。約 20Hz で震える低い声）、`chut`（クックッ。短いつぶやき）
 - `pattern(kind)` がイベント列（各音の開始時刻・長さ・音程）を作り、**音とアニメーションが同じ列を見て動く**（鳴くと頭を上げる、グルグルで体が震える）
-- ブラウザの自動再生制限のため、最初のタップ/キー入力で `GPVoice.unlock()` するまで音は出ない
+- ブラウザの自動再生制限のため、操作で `GPVoice.unlock()` するまで音は出ない。`pointerup` / `touchend` / `click` / `keydown` を capture で受け、鳴らせる状態（`running`）になるまで操作のたびに試す
+  - ⚠️ タッチの `pointerdown` は Android の Chrome などで「ユーザー操作」に数えられないので、音の有効化に使わない
+  - `resume()` は非同期なので、再開待ちの間に鳴いた声は再開後に鳴らす（0.4 秒以上かかったら捨てる）。状態は `guineaPig.sound.state` で読める
+  - ヘッドレス Chrome は自動再生制限を再現しないので、スマホで音が出ない問題は実機で確かめる
 - 画面上の左右位置とカメラからの距離で、パンと音量を変えている
 - Claude は音を聞けないので、**音を変えたら `npm run voices` で WAV を書き出し、利用者に聞いてもらう**。スペクトログラムで形を確認するのは有効
 
@@ -111,7 +114,7 @@ guineaPig.state;                 // 現在の状態
 guineaPig.calling;               // 鳴いている最中の種類（なければ null）
 guineaPig.position;              // { x, z, heading }
 guineaPig.time;                  // アニメーション上の経過秒
-guineaPig.sound.setMuted(true);  // setVolume(0..1) も可
+guineaPig.sound.setMuted(true);  // setVolume(0..1) も可。sound.state で音声の状態
 ```
 UI 操作：本体をタップすると「なでる」扱いでグルグル（たまにウィーク）。歩行中はときどきクックッ、待機中もたまに自分から鳴く。
 
