@@ -35,6 +35,12 @@
     position: absolute; left: clamp(16px, 4vw, 40px); top: clamp(14px, 3vw, 32px);
     pointer-events: none; max-width: 70%;
   }
+  /* 部屋の背景があるときは、文字が背景に埋もれないよう下地を敷く */
+  .room-on .title {
+    background: var(--chip); border: 1px solid var(--chip-line); border-radius: 14px;
+    padding: 0.55em 0.9em 0.6em; margin: -0.55em 0 0 -0.9em;
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
   .title h1 { margin: 0; font-size: clamp(1.35rem, 3.2vw, 2rem); font-weight: 700; letter-spacing: 0.04em; line-height: 1.2; }
   .title p { margin: 0.35em 0 0; font-size: 0.85rem; color: var(--ink-soft); font-weight: 500; line-height: 1.6; }
   .controls {

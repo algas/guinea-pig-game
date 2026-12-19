@@ -1,7 +1,8 @@
 // 動作確認：npm run build のあとに実行（npm run check:smoke）
 // - ページが読み込めて、エラーが出ないこと
-// - 歩行に切り替えると前進し、待機で止まること
+// - 歩行に切り替えると前進し、ときどき立ち止まり、待機で止まること
 // - 「鳴く」で頭（鼻先）が持ち上がること、本体のタップでグルグルが出ること
+// - 部屋の背景をオンオフできること（オフでは従来の床だけ）
 // スクリーンショットは .artifacts/ に保存する。
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -35,6 +36,20 @@ try {
   const moved = Math.hypot(p1.x - p0.x, p1.z - p0.z);
   check("歩行で前進する", moved > 0.005, `移動 ${(moved * 100).toFixed(1)} cm`);
   await page.screenshot({ path: path.join(OUT, "desktop-walk.png") });
+  // walk でも歩きっぱなしではなく、歩く・止まるを繰り返す（休まず歩くのは最大 2 区間）
+  // 25 秒ぶん（アニメーション時間）動いているかを記録し、歩いた区間・止まった区間の長さを見る
+  const segs = await page.evaluate(() => new Promise((resolve) => {
+    const s = BABYLON.Engine.LastCreatedScene, t0 = guineaPig.time, out = [];
+    let cur = null;
+    const ob = s.onAfterRenderObservable.add(() => {
+      const mv = guineaPig.moving, t = guineaPig.time - t0;
+      if (!cur || cur.moving !== mv) { if (cur) cur.len = t - cur.at; cur = { moving: mv, at: t }; out.push(cur); }
+      if (t > 25) { cur.len = t - cur.at; s.onAfterRenderObservable.remove(ob); resolve(out); }
+    });
+  }));
+  const walks = segs.filter((x) => x.moving && x.len > 0.5), stops = segs.filter((x) => !x.moving && x.len > 0.8);
+  check("walk 中に歩いたり止まったりする", walks.length >= 2 && stops.length >= 1,
+    segs.map((x) => `${x.moving ? "歩" : "止"}${x.len.toFixed(1)}s`).join(" "));
   await page.evaluate(() => guineaPig.setState("idle"));
   await waitGameTime(page, 3);
   const p2 = await pos(); await waitGameTime(page, 1); const p3 = await pos();
@@ -63,6 +78,25 @@ try {
   });
   await page.mouse.click(c.x, c.y); await sleep(200);
   check("本体のタップで鳴く", (await page.evaluate(() => guineaPig.calling)) !== null);
+
+  // 部屋の背景：オフで従来の床だけに戻り、オンで部屋が出る
+  const roomState = () => page.evaluate(() => {
+    const s = BABYLON.Engine.LastCreatedScene;
+    return { room: !!s.getTransformNodeByName("room")?.isEnabled(), ground: s.getMeshByName("ground").isEnabled() };
+  });
+  const r0 = await roomState();
+  check("部屋が初期表示される", r0.room && !r0.ground);
+  await page.click("#btn-room"); await sleep(300);
+  const r1 = await roomState();
+  check("部屋をオフにすると床だけに戻る", !r1.room && r1.ground);
+  await page.click("#btn-room"); await sleep(300);
+  const r2 = await roomState();
+  check("部屋をもう一度オンにできる", r2.room && !r2.ground);
+  const off = await openPage(browser, base + "?room=0");
+  await off.page.screenshot({ path: path.join(OUT, "desktop-room-off.png") });
+  const r3 = await off.page.evaluate(() => !BABYLON.Engine.LastCreatedScene.getTransformNodeByName("room"));
+  check("?room=0 では部屋を読み込まない", r3 && off.errors.length === 0, off.errors.slice(0, 3).join(" / "));
+  await off.page.close();
 
   check("ページエラーがない（検証設定）", errors.length === 0, errors.slice(0, 3).join(" / "));
 

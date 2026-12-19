@@ -246,7 +246,7 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
   const g = {
     state: "idle", t: 0,
     x: 0, z: 0, heading: 0, speed: 0, turnRate: 0, phase: 0,
-    target: null,
+    target: null, pauseUntil: 0, legs: 0,   // walk 中の立ち止まり（pauseUntil まで止まる）と、休まず歩いた区間の数
     yaw: 0, pitch: 0, tYaw: 0, tPitch: 0, nextLook: 1.5, sniffUntil: 0, nextSniff: 2.5,
     earL: 0, earR: 0, nextEar: 3,
     calls: [], vUp: 0, nextAuto: 6,
@@ -257,18 +257,19 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
     for (const e of ev) g.calls.push({ ...e, at: g.t + 0.02 + e.at });
     return ev.length > 0;
   }
+  // 次の目的地：今いる場所から 10〜28cm（短くちょこちょこ動く）。範囲 ROAM_RADIUS の外は選ばない
   function pickTarget() {
-    for (let i = 0; i < 20; i++) {
-      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * ROAM_RADIUS;
-      const p = { x: Math.cos(a) * r, z: Math.sin(a) * r };
-      if (Math.hypot(p.x - g.x, p.z - g.z) > 0.14) return p;
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * Math.PI * 2, d = 0.10 + Math.random() * 0.18;
+      const p = { x: g.x + Math.cos(a) * d, z: g.z + Math.sin(a) * d };
+      if (Math.hypot(p.x, p.z) < ROAM_RADIUS) return p;
     }
     return { x: 0, z: 0 };
   }
   function setState(s) {
     if (s !== "idle" && s !== "walk") return;
     g.state = s;
-    if (s === "walk") g.target = pickTarget();
+    if (s === "walk") { g.target = pickTarget(); g.pauseUntil = 0; g.legs = 0; }   // 押した直後はすぐ歩き出す
     document.querySelectorAll("[data-state]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.state === s)));
   }
 
@@ -279,11 +280,24 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
     const amp = reduced ? 0.4 : 1;
 
     // --- 移動（歩行時のみ目標へ向かう）
+    // walk でも歩きっぱなしにせず、目的地に着いたらときどき立ち止まる（止まっている間は待機の動きが出る）
     let targetSpeed = 0, desiredTurn = 0;
+    if (g.state === "walk" && !g.target && g.t >= g.pauseUntil) { g.target = pickTarget(); }
     if (g.state === "walk" && g.target) {
       const dx = g.target.x - g.x, dz = g.target.z - g.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < 0.03) g.target = pickTarget();
+      if (dist < 0.03) {
+        g.legs++;
+        if (Math.random() < 0.6 || g.legs >= 2) {
+          g.pauseUntil = g.t + (Math.random() < 0.25 ? 4 + Math.random() * 3 : 1 + Math.random() * 4);
+          g.target = null; g.legs = 0;
+        } else {
+          g.target = pickTarget();
+        }
+      }
+    }
+    if (g.state === "walk" && g.target) {
+      const dx = g.target.x - g.x, dz = g.target.z - g.z;
       const want = Math.atan2(dx, dz);                       // glTF の前方 +Z 基準
       const diff = wrapAngle(want - g.heading);
       desiredTurn = BABYLON.Scalar.Clamp(diff * 3.0, -1.8, 1.8);
@@ -388,6 +402,7 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
     get time() { return g.t; },          // アニメーション上の経過秒（フレームレートに依らない検証用）
     get calling() { return g.calls.map((e) => e.k)[0] || null; },  // 鳴いている最中の種類
     get position() { return { x: g.x, z: g.z, heading: g.heading }; },
+    get moving() { return g.speed > 0.01 || Math.abs(g.turnRate) > 0.1; },   // 実際に歩いて（向きを変えて）いるか
   };
 
   // ボーン表示
@@ -402,6 +417,21 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
     if (viewer) viewer.isEnabled = on;
   }
 
+  // 部屋の背景。オンにしたときだけ room.js を読み込む。オフでは従来どおり床だけ（?room=0 でオフから始める）
+  let room = null, roomLoading = null, roomWanted = false;
+  async function setRoom(on) {
+    roomWanted = on;
+    if (on && !room) {
+      roomLoading ??= import("./room.js").then((m) => m.createRoom(scene));
+      try { room = await roomLoading; } catch (e) { console.error(e); roomLoading = null; return; }
+    }
+    if (room) room.setEnabled(roomWanted);
+    ground.setEnabled(!roomWanted || !room);
+    document.body.classList.toggle("room-on", roomWanted && !!room);   // 文字の下地（style.css）
+  }
+  const roomOn = new URLSearchParams(location.search).get("room") !== "0";
+  document.getElementById("btn-room").setAttribute("aria-pressed", String(roomOn));
+
   // UI
   const bind = (id, fn) => {
     const b = document.getElementById(id);
@@ -410,6 +440,7 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
   bind("btn-fur", (on) => { shells.forEach((s) => s.setEnabled(on)); body.material = on ? baseFur : smoothMat; });
   document.querySelectorAll("[data-state]").forEach((b) => b.addEventListener("click", () => setState(b.dataset.state)));
   bind("btn-bones", showBones);
+  bind("btn-room", setRoom);
   bind("btn-sound", (on) => { GPVoice.unlock(); GPVoice.setMuted(!on); });
   document.getElementById("btn-wheek").addEventListener("click", () => { GPVoice.unlock(); say("wheek"); });
   // ブラウザの自動再生制限のため、操作で音を有効にする。
@@ -435,6 +466,7 @@ color.rgb += vec3(1.0, 0.96, 0.9) * furRim * 0.10 * shellH;
     }
   });
 
+  await setRoom(roomOn);
   await scene.whenReadyAsync();
   statusEl.hidden = true;
   window.__gpReady = true;

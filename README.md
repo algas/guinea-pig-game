@@ -14,7 +14,8 @@ npm run dev
 Open http://localhost:5173 in your browser.
 
 - Drag to rotate; pinch or use the mouse wheel to zoom
-- Buttons at the bottom: switch between idle / walk, squeak, toggle sound, fur, and bone display
+- Buttons at the bottom: switch between idle / walk, squeak, toggle sound, fur, room background, and bone display
+- The room background is on by default; open the page with `?room=0` to start without it
 - Tap the guinea pig to pet it, and it will purr
 
 ## Checks

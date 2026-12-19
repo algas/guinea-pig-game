@@ -30,6 +30,7 @@ pip install -r tools/model/requirements.txt
 index.html                 画面の骨組み（タイトル、操作ボタン、canvas）
 src/main.js                シーン・ライト・床・モデル読み込み・シェルファー・アニメーション・UI（すべてここ）
 src/voice.js               鳴き声の合成（Web Audio。外部音源なし）
+src/room.js                部屋の背景（オンのときだけ遅延読み込み）
 src/style.css              画面のスタイル（ライト/ダーク対応）
 src/model/landmarks.json   目と鼻の位置（generate_model.py が出力。毛を短くする場所に使う）
 public/models/guinea_pig.glb  3Dモデル（generate_model.py が出力）
@@ -40,7 +41,7 @@ docs/                      経緯と参照写真
 
 ## ダウンロードサイズ
 
-- 初回の読み込みは約 2.8MB（gzip で約 0.9MB）。内訳は JS 約 1.3MB ＋ 遅延読み込みの小さな JS、モデル約 1.1MB
+- 初回の読み込みは約 2.8MB（gzip で約 0.9MB）。内訳は JS 約 1.3MB ＋ 遅延読み込みの小さな JS（部屋 `room.js` は約 19KB）、モデル約 1.1MB
 - Babylon は `@babylonjs/core` などの ES モジュール版を**ファイル単位で import** している（`main.js` 冒頭）。新しいクラスを使うときは、そのファイルを import して `BABYLON` オブジェクトに足す。パッケージの入口（`@babylonjs/core` や `@babylonjs/loaders/glTF/2.0`）から読むと、使わない機能まで入って数 MB 増える
 - `scene.createPickingRay` は `@babylonjs/core/Culling/ray`、影は `shadowGeneratorSceneComponent` の副作用 import が必要。足りないと実行時エラーになるので `npm run check` で確かめる
 - glTF の拡張機能（Draco など）は読み込んでいない。モデルで拡張を使うならローダーの import も見直す
@@ -86,13 +87,25 @@ root ─ hips ─┬ leg_back.L / leg_back.R
 `scene.onBeforeRenderObservable` の中で毎フレーム計算している。状態は `g` オブジェクトにまとまっている。
 
 - 状態は `idle`（待機）と `walk`（歩行）。`w`（歩いている度合い 0..1）で 2 つの動きをなめらかに混ぜる
-- 歩行：ランダムな目的地（半径 `ROAM_RADIUS` 内）へ向かい、着いたら次を選ぶ。対角の足が同時に出るトロット風。`WALK_SPEED`（m/s）と `STEP_FREQ`（歩/秒）で調整
+- 歩行：今いる場所から 10〜28cm 先のランダムな目的地（半径 `ROAM_RADIUS` 内）へ向かう。着いたら 6 割の確率で立ち止まり（1〜5 秒、ときどき 4〜7 秒）、休まず歩くのは最大 2 区間。止まっている間は `w` が 0 に近づくので待機の動きが自然に出る。walk に切り替えた直後はすぐ歩き出す。対角の足が同時に出るトロット風。`WALK_SPEED`（m/s）と `STEP_FREQ`（歩/秒）で調整
 - 待機：呼吸（chest/hips のスケール）、見回し、鼻ひくひく、耳ぴくっ
 - ボーン操作は `setRot(name, x, y, z)` / `setPos` / `setScale`。いずれも**休止姿勢からの差分**
 - ⚠️ `head` の回転 x（ピッチ）は**正で鼻先が下がる、負で上がる**（実測済み）
 - `dt` は 0.05 秒で頭打ちにしている（タブ復帰時の飛び防止）。そのため低フレームレートでは時間がゆっくり進む
 - カメラと接地影（`contactAO`）は root に追従する
 - 影を落とすライト（`sun`）も root に追従する。スキンメッシュのバウンディングは休止姿勢のままで自動の影範囲が使えないため、範囲は `shadowFrustumSize` で固定している
+
+## 部屋の背景（src/room.js）
+
+- モルモットを飼っている家庭のリビング。フローリング・壁・天井、丸いラグとサークル（柵）、サークルの中に木のハウス・牧草・えさ皿・にんじん、部屋に窓とカーテン・飼育ケージ・ソファ・観葉植物・本棚・テレビ台・ドア
+- 「Room」ボタンでオンオフ。初期値はオンで、`?room=0` でオフから始める。**オフにすると従来の表示（フェードする床だけ）に戻る**。オンでは `ground` を隠し、`body` に `room-on` クラスを付けてタイトルに下地を敷く
+- `room.js` は最初にオンにしたときだけ `import()` で読み込む。Babylon のビルダーなどはこのファイルで個別に import している
+- 実寸（m）で、部屋は 4.6m 四方・天井 2.4m。カメラが最も離れても（半径 1.2m＋歩く範囲 0.32m）壁や家具に入らない大きさにしてある
+- 小物はモルモットの歩く範囲（半径 `ROAM_RADIUS` 0.32m）の外、サークル（半径 0.7m）の内側に置く。当たり判定はないので、近づくと体がハウスにめり込むことがある
+- テクスチャ（木目・壁紙・ラグ・牧草・カーテン・窓の外）は外部の画像を使わず canvas に描く。乱数はシード固定
+- ⚠️ `DynamicTexture` は初期値が CLAMP。`uScale` で繰り返し貼るなら `wrapU/wrapV` を WRAP にする（しないと 1 枚目の外は端の色が伸びる。`canvasTex()` で設定済み）
+- 金網・牧草・ペレットのような細かい部品は `Mesh.MergeMeshes` で 1 つにまとめる。金網を透過テクスチャで作ると、遠くで縮小されたときに棒が消える
+- 影はラグにだけ落とす（床は影を受けない）。動かないので行列と材質は freeze している
 
 ## 鳴き声（src/voice.js）
 
@@ -113,6 +126,7 @@ guineaPig.say("wheek");          // "wheek" | "purr" | "chut"
 guineaPig.state;                 // 現在の状態
 guineaPig.calling;               // 鳴いている最中の種類（なければ null）
 guineaPig.position;              // { x, z, heading }
+guineaPig.moving;                // 実際に歩いて（向きを変えて）いるか。walk 中も立ち止まると false
 guineaPig.time;                  // アニメーション上の経過秒
 guineaPig.sound.setMuted(true);  // setVolume(0..1) も可。sound.state で音声の状態
 ```
@@ -120,9 +134,9 @@ UI 操作：本体をタップすると「なでる」扱いでグルグル（�
 
 ## 検証のしかた
 
-変更したら最低でも `npm run build && npm run check` を通す。見た目に関わる変更では、**`.artifacts/` のスクリーンショットを実際に見て確認する**（desktop-idle / desktop-walk / desktop-wheek / mobile）。
+変更したら最低でも `npm run build && npm run check` を通す。見た目に関わる変更では、**`.artifacts/` のスクリーンショットを実際に見て確認する**（desktop-idle / desktop-walk / desktop-wheek / desktop-room-off / mobile）。
 
-- スモークテストはヘッドレス Chrome で、歩行で前進する・待機で止まる・鳴くと頭が上がる・床のタップでは鳴かず本体のタップで鳴く・エラーがない、を確認する
+- スモークテストはヘッドレス Chrome で、歩行で前進する・walk 中に歩いたり止まったりする・待機で止まる・鳴くと頭が上がる・床のタップでは鳴かず本体のタップで鳴く・部屋のオンオフ（オフで元の床に戻る、`?room=0` では読み込まない）・エラーがない、を確認する
 - 動きの検証は `?shells=6` で軽くし、**実時間ではなく `guineaPig.time`（アニメーション時間）で待つ**。GPU のない環境では毎秒数コマしか出ないため、実時間で待つと失敗する
 - GPU のない Linux などでは WebGL を SwiftShader で動かす設定にしてある。手元の Chrome を使う場合は `CHROME_PATH=/path/to/chrome npm run check:smoke`
 - 外部サイト（Google Fonts）の読み込み失敗はエラーとして数えない
